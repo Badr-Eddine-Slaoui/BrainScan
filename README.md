@@ -21,19 +21,15 @@ All diagnostic conclusions must be reviewed and confirmed by a qualified medical
 
 ## 1. Project Overview
 
-BrainScan AI is an innovative Moroccan MedTech project that applies deep learning to the automatic classification of brain MRI images.
+BrainScan AI is a Moroccan MedTech research prototype applying deep learning to four-class classification of individual brain MRI images. This repository contains the original custom CNN implementation.
 
-The system aims to:
-
-- **Classify** MRI scans into one of four categories: Glioma, Meningioma, Pituitary Tumour, or No Tumour.
-- **Assist** radiologists and neurosurgeons in rapid, consistent interpretation of brain MRI results.
-- **Reduce** diagnostic time and human error through automated, probabilistic analysis.
+The implemented system classifies images into glioma, meningioma, pituitary tumour, or no tumour. It exposes experimental model scores through a local API and dashboard; diagnostic benefits have not been clinically established.
 
 ---
 
 ## 2. Problem Statement
 
-Early and accurate detection of brain tumours is critical for improving patient outcomes. Manual analysis of MRI scans is time-consuming, subject to observer variability, and requires highly specialised expertise. BrainScan AI demonstrates how a CNN-based model can augment — not replace — the radiologist's workflow with an automated pre-screening step.
+Early and accurate detection of brain tumours is critical for improving patient outcomes. Manual analysis of MRI scans is time-consuming, subject to observer variability, and requires highly specialised expertise. BrainScan AI explores image-classification methods in a research setting; it is not validated for clinical pre-screening.
 
 ---
 
@@ -60,7 +56,7 @@ Early and accurate detection of brain tumours is critical for improving patient 
 | Computer vision | OpenCV (`opencv-python-headless`), Pillow |
 | Data processing | NumPy, scikit-learn, imbalanced-learn |
 | Visualisation | Matplotlib, Seaborn |
-| Experiment tracking | MLflow 3.17 |
+| Experiment tracking | MLflow server 3.17.1; client ≥2.13 |
 | Inference API | FastAPI ≥ 0.111, Uvicorn |
 | Interactive UI | Streamlit ≥ 1.35 |
 | Containerisation | Docker, Docker Compose |
@@ -71,7 +67,7 @@ Early and accurate detection of brain tumours is critical for improving patient 
 
 ## 5. Project Structure
 
-```
+```text
 BrainScan/
 ├── api/
 │   ├── __init__.py
@@ -153,8 +149,7 @@ Key variables to configure:
 |---|---|
 | `MLFLOW_POSTGRES_USER` / `PASSWORD` | MLflow metadata database credentials |
 | `PGADMIN_EMAIL` / `PASSWORD` | pgAdmin web UI credentials |
-| `API_ADMIN_KEY` | FastAPI administration key |
-| `AIRFLOW_FERNET_KEY` | Fernet encryption key for Airflow secrets |
+| `API_ADMIN_KEY` | Passed to the app environment; not enforced by current API routes |
 | `APP_UID` / `APP_GID` | Match your local user ID (`id -u`, `id -g`) |
 
 ---
@@ -165,7 +160,7 @@ Key variables to configure:
 
 ```bash
 # 1. Clone the repository
-git clone <repo-url>
+git clone https://github.com/Badr-Eddine-Slaoui/BrainScan.git
 cd BrainScan
 
 # 2. Configure environment
@@ -190,13 +185,19 @@ Services exposed after startup:
 | MLflow UI | http://localhost:5000 |
 | pgAdmin | http://localhost:5050 |
 
+Before requesting predictions, generate the model weights and label mapping by running notebooks 01–03 in order. The API can start without the model, but inference requires both the weights and `data/processed/label_classes.npy`. The health endpoint reports whether the model has loaded; a successful HTTP status alone is not a readiness guarantee.
+
 ### Option B — Local virtual environment
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements/app/requirements.txt
+# Notebook tooling is not included in the app requirements:
+pip install jupyter
 ```
+
+Start Jupyter from `notebooks/` (relative paths depend on this directory), run notebooks 01–03, then from the repository root start `uvicorn api.main:app --host 127.0.0.1 --port 8000` and `streamlit run app/main.py` in separate terminals. Notebook 02 generates the class weights required by notebook 03.
 
 ---
 
@@ -237,18 +238,15 @@ Steps implemented:
 
 The BrainScan CNN is a sequential convolutional network:
 
-```
+```text
 Input (224 × 224 × 3)
-│
-├── Conv2D(32, 3×3, ReLU)  →  MaxPooling2D(2×2)
-├── Conv2D(64, 3×3, ReLU)  →  MaxPooling2D(2×2)
-├── Conv2D(128, 3×3, ReLU) →  MaxPooling2D(2×2)
-│
-├── Flatten
-├── Dense(256, ReLU)
-├── Dropout(0.4)
-│
-└── Dense(4, Softmax)  →  predicted class probabilities
+├── Conv2D(32) → BatchNorm → MaxPooling
+├── Conv2D(64) → BatchNorm → MaxPooling
+├── Conv2D(128) → BatchNorm → MaxPooling
+├── Conv2D(128) → BatchNorm → MaxPooling
+├── Flatten → Dense(256, ReLU) → Dropout(0.4)
+├── Dense(64, ReLU) → Dropout(0.2)
+└── Dense(4, Softmax)
 ```
 
 **Compilation:**
@@ -268,14 +266,14 @@ Key training configuration:
 | Hyperparameter | Value |
 |---|---|
 | Epochs | 20 |
-| Batch size | 32 |
+| Configured batch size | 32 (actual training pipeline caps at 8) |
 | Dropout rate | 0.4 |
 | Initial learning rate | 1e-3 |
 
 **Callbacks:**
 
 - `ModelCheckpoint` — saves the best model by `val_accuracy` to `model/brainscan_cnn_best.keras`.
-- `EarlyStopping` — monitors `val_loss`, patience = 5.
+- `EarlyStopping` — monitors `val_loss`, patience = 7.
 - `ReduceLROnPlateau` — halves the learning rate when `val_loss` stagnates.
 
 Training is logged to MLflow under the experiment name defined in `.env`.
@@ -288,12 +286,14 @@ Training is logged to MLflow under the experiment name defined in `.env`.
 
 | Metric | Value |
 |---|---|
-| Test accuracy | **98 %** |
+| Reported baseline accuracy (1,405 images) | **98%** |
 | Macro F1-score | 0.97 |
 | Glioma F1 | 0.97 |
 | Meningioma F1 | 0.95 |
 | No-tumour F1 | 0.99 |
 | Pituitary F1 | 0.99 |
+
+The figures above come from the committed [baseline classification report](model/classification_report.txt); the [optimization report](model/optimization_classification_report.txt) records 92% accuracy and 0.91 macro F1 on 1,405 images. These are historical, rounded experimental results, not independently reproduced. The same nominal test split is used for validation/model selection, so the reported accuracy is **not an independent held-out estimate**.
 
 Evaluation artefacts saved to `model/`:
 
@@ -312,7 +312,7 @@ A grid search over learning rate `{1e-3, 5e-4}`, batch size `{32, 64}`, and drop
 
 All runs are tracked in MLflow.
 
-**Conclusion:** The baseline model (no augmentation, lr=1e-3, batch=32, dropout=0.4) achieved higher or comparable accuracy with significantly lower training cost. The baseline model is used in production.
+**Conclusion:** The committed baseline report outperforms the optimized report on the shared evaluation split. Grid-search labels specify batch sizes of 32 and 64, but the search caps both at 8; the final optimized run uses the selected nominal batch size. The API prefers the baseline checkpoint when present.
 
 ---
 
@@ -389,7 +389,7 @@ The dashboard provides:
 |---|---|
 | `model/brainscan_cnn_best.keras` | Best checkpoint saved during training |
 | `model/brainscan_cnn.keras` | Final model after full training run |
-| `model/brainscan_cnn_optimized.h5` | Best model from hyperparameter search |
+| `model/brainscan_cnn_optimized.keras` | Best model from hyperparameter search |
 | `model/training_history.json` | Per-epoch accuracy, loss, and learning rate |
 | `model/classification_report.txt` | Per-class precision / recall / F1 |
 | `model/confusion_matrix.png` | Confusion matrix heatmap |
@@ -397,7 +397,7 @@ The dashboard provides:
 | `model/model_architecture.png` | CNN layer diagram |
 
 > **Note:** `.keras` and `.h5` model binaries are excluded from Git.  
-> They are generated by running notebook **03** and are tracked via MLflow.
+> Run notebooks 01–03 to generate the baseline models and label mapping; notebook 05 generates the optimized checkpoint. Training logs model artifacts to MLflow.
 
 ---
 
@@ -462,6 +462,18 @@ The application uses `width="stretch"` on `st.image` and `st.button`, which is t
 
 ## 21. License
 
-No open-source license is currently applied to this repository.  
-All rights reserved — BrainScan AI, MedTech Maroc, 2026.  
-Contact the repository owner for usage permissions.
+The repository contains an existing [MIT License](LICENSE), copyright 2026 BADR EDDINE SLAOUI. This documentation update leaves that license unchanged. Dataset and third-party asset permissions may differ; consult the dataset's own terms.
+
+## 22. Source audit and project metadata
+
+| Priority | Finding | Recommended follow-up |
+|---|---|---|
+| High | The upload endpoint derives a temporary path from the client filename and reads the full upload into memory. | Use a server-generated temporary file, size limits and robust image validation; test duplicate filenames. |
+| High | Notebook 03 uses the same test partition for validation and evaluation; notebook 05 also selects hyperparameters against it. | Create distinct patient-level train/validation/test splits and evaluate the final model once on an untouched test set. |
+| High | CORS permits all origins and the configured admin key is not enforced. | Restrict origins and add authentication before any shared deployment; never upload confidential patient data. |
+| Medium | The API caches model and labels separately; a missing label file can leave a partially initialized state. | Validate both artifacts before publishing the cache and implement readiness checks. |
+| Medium | Both nominal batch sizes in the search are capped at 8. | Log effective values and redesign the search to compare genuinely different configurations. |
+
+Static review of API, dashboard, Compose, requirements, all five notebook code sources and committed metric reports. No training, model inference, container startup or clinical validation performed. No tracked automated test suite was found.
+
+**Skills:** CNNs, image preprocessing, class weighting, hyperparameter search, model evaluation, experiment tracking, API inference, Docker Compose.
